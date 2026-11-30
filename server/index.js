@@ -2584,9 +2584,10 @@ app.get('/api/admin/all-bookings', async (req, res) => {
         a.proof_of_payment,
         a.agent_code,
         COALESCE(c.name, a.service_type) as court_name,
+        COALESCE(c.venue_name, '') as venue_name,
         COALESCE(c.owner_email, 'rodge1109@yahoo.com') as owner_email
       FROM pickle_appointment a
-      LEFT JOIN pickle_courts c ON LOWER(a.service_type) = LOWER(c.name)
+      LEFT JOIN pickle_courts c ON (LOWER(TRIM(a.service_type)) = LOWER(TRIM(c.name)) OR a.specialist_id = c.id)
       WHERE a.status != 'cancelled' AND a.status != 'blocked'
       ORDER BY a.id DESC;
     `);
@@ -6984,8 +6985,8 @@ app.get('/api/owner/bookings/:email', async (req, res) => {
       `SELECT a.*, a.preferred_date as appointment_date, a.preferred_time as appointment_time,
               COALESCE(c.venue_name, c.name) as venue_name, c.name as court_name, c.owner_email as owner_email
        FROM pickle_appointment a
-       JOIN pickle_courts c ON a.service_type = c.name
-       WHERE c.owner_email = $1 
+      JOIN pickle_courts c ON (LOWER(TRIM(a.service_type)) = LOWER(TRIM(c.name)) OR a.specialist_id = c.id)
+      WHERE LOWER(TRIM(c.owner_email)) = LOWER(TRIM($1)) 
        ORDER BY a.preferred_date DESC, a.preferred_time DESC`,
       [email]
     );
@@ -7879,8 +7880,8 @@ app.get('/api/owner-earnings/:email', async (req, res) => {
         COALESCE(c.venue_name, c.name) as venue_name,
         c.owner_email as owner_email
       FROM pickle_appointment a
-      JOIN pickle_courts c ON a.service_type = c.name
-      WHERE c.owner_email = $1 
+      JOIN pickle_courts c ON (LOWER(TRIM(a.service_type)) = LOWER(TRIM(c.name)) OR a.specialist_id = c.id)
+      WHERE LOWER(TRIM(c.owner_email)) = LOWER(TRIM($1)) 
         AND a.status != 'cancelled'
     `;
     
@@ -7931,7 +7932,7 @@ app.get('/api/owner-earnings/:email', async (req, res) => {
       
       return {
         ...row,
-        amount: isOfflineBlock ? 0.0 : courtAmount,
+        amount: isOfflineBlock ? 0.0 : totalAmount,
         gross: gross,
         gross_amount: gross,
         grossAmount: gross,
