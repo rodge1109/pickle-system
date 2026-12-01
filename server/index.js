@@ -1143,7 +1143,7 @@ app.get('/api/available-slots', async (req, res) => {
 
     // Get booked slots for the date (using ::date casting for PostgreSQL timestamp compatibility)
     let queryParams = [date];
-    let queryStr = `SELECT preferred_time, status, service_type FROM pickle_appointment 
+    let queryStr = `SELECT preferred_time, status, service_type, full_name FROM pickle_appointment 
       WHERE preferred_date::date = $1::date 
       AND status != 'cancelled'
       AND (status != 'held' OR created_at >= (NOW() AT TIME ZONE 'Asia/Manila') - INTERVAL '5 minutes')`;
@@ -1228,6 +1228,12 @@ app.get('/api/available-slots', async (req, res) => {
     const blockedSlots = bookedResult.rows
       .filter(row => row.status === 'blocked')
       .map(row => normalizeTime(row.preferred_time));
+    const offlineSlots = bookedResult.rows
+      .filter(row => row.status === 'blocked' && (row.full_name || '').toLowerCase().includes('offline'))
+      .map(row => normalizeTime(row.preferred_time));
+    const maintenanceSlots = bookedResult.rows
+      .filter(row => row.status === 'blocked' && !(row.full_name || '').toLowerCase().includes('offline'))
+      .map(row => normalizeTime(row.preferred_time));
     const heldSlots = bookedResult.rows.filter(row => row.status === 'held').map(row => normalizeTime(row.preferred_time));
     const unavailableSlots = bookedResult.rows.map(row => normalizeTime(row.preferred_time));
 
@@ -1252,6 +1258,8 @@ app.get('/api/available-slots', async (req, res) => {
       bookedSlots,
       heldSlots,
       blockedSlots,
+      offlineSlots,
+      maintenanceSlots,
       blocked: false
     });
   } catch (error) {
@@ -2581,8 +2589,9 @@ app.get('/api/admin/all-bookings', async (req, res) => {
         a.payment_method,
         a.is_open_play,
         a.created_at,
-        a.proof_of_payment,
+        CASE WHEN a.proof_of_payment IS NOT NULL AND LENGTH(a.proof_of_payment) > 1000 THEN CASE WHEN a.proof_of_payment LIKE 'REF:%|%' THEN TRIM(SPLIT_PART(a.proof_of_payment, '|', 1)) ELSE NULL END ELSE a.proof_of_payment END as proof_of_payment,
         a.agent_code,
+        a.specialist_id,
         COALESCE(c.name, a.service_type) as court_name,
         COALESCE(c.venue_name, '') as venue_name,
         COALESCE(c.owner_email, 'rodge1109@yahoo.com') as owner_email
@@ -6560,7 +6569,17 @@ app.get('/api/user/bookings/:email', async (req, res) => {
     const { email } = req.params;
     console.log(`[GET] /api/user/bookings/${email}`);
     const { rows } = await pool.query(
-      `SELECT a.*, a.preferred_date as appointment_date, a.preferred_time as appointment_time, c.address as court_address, c.latitude as court_lat, c.longitude as court_lng,
+      `SELECT a.id, a.full_name, a.phone_number, a.email, a.service_type,
+              a.preferred_date, a.preferred_time, a.notes, a.status,
+              a.created_at, a.updated_at, a.cancel_token, a.cancellation_reason,
+              a.specialist_id, a.agent_code, a.total_amount, a.payment_method,
+              a.billing_status, a.invoice_id,
+              CASE WHEN a.proof_of_payment IS NOT NULL AND LENGTH(a.proof_of_payment) > 1000 THEN CASE WHEN a.proof_of_payment LIKE 'REF:%|%' THEN TRIM(SPLIT_PART(a.proof_of_payment, '|', 1)) ELSE NULL END ELSE a.proof_of_payment END as proof_of_payment,
+              a.is_open_play, a.open_play_max_players, a.open_play_price,
+              a.open_play_instructions, a.open_play_payment_details, a.open_play_type,
+              a.is_open_challenge, a.challenge_type, a.host_tandem_name, a.challenge_description,
+              a.is_assume, a.assume_price, a.assume_notes,
+              a.preferred_date as appointment_date, a.preferred_time as appointment_time, c.address as court_address, c.latitude as court_lat, c.longitude as court_lng,
        req.challenger_name as accepted_challenger_name
        FROM pickle_appointment a 
        LEFT JOIN pickle_courts c ON a.service_type = c.name 
@@ -6982,7 +7001,17 @@ app.get('/api/owner/bookings/:email', async (req, res) => {
   try {
     const { email } = req.params;
     const { rows } = await pool.query(
-      `SELECT a.*, a.preferred_date as appointment_date, a.preferred_time as appointment_time,
+      `SELECT a.id, a.full_name, a.phone_number, a.email, a.service_type,
+              a.preferred_date, a.preferred_time, a.notes, a.status,
+              a.created_at, a.updated_at, a.cancel_token, a.cancellation_reason,
+              a.specialist_id, a.agent_code, a.total_amount, a.payment_method,
+              a.billing_status, a.invoice_id,
+              CASE WHEN a.proof_of_payment IS NOT NULL AND LENGTH(a.proof_of_payment) > 1000 THEN CASE WHEN a.proof_of_payment LIKE 'REF:%|%' THEN TRIM(SPLIT_PART(a.proof_of_payment, '|', 1)) ELSE NULL END ELSE a.proof_of_payment END as proof_of_payment,
+              a.is_open_play, a.open_play_max_players, a.open_play_price,
+              a.open_play_instructions, a.open_play_payment_details, a.open_play_type,
+              a.is_open_challenge, a.challenge_type, a.host_tandem_name, a.challenge_description,
+              a.is_assume, a.assume_price, a.assume_notes,
+              a.preferred_date as appointment_date, a.preferred_time as appointment_time,
               COALESCE(c.venue_name, c.name) as venue_name, c.name as court_name, c.owner_email as owner_email
        FROM pickle_appointment a
       JOIN pickle_courts c ON (LOWER(TRIM(a.service_type)) = LOWER(TRIM(c.name)) OR a.specialist_id = c.id)
@@ -7000,11 +7029,11 @@ app.get('/api/owner/bookings/:email', async (req, res) => {
 // Block a slot for maintenance or offline booking
 app.post('/api/owner/slots/block', async (req, res) => {
   try {
-    const { ownerEmail, courtName, date, time, playerName } = req.body;
+    const { ownerEmail, courtName, date, time, playerName, blockReason } = req.body;
     
     const blockName = playerName && playerName.trim() !== '' 
-      ? `Offline Booking: ${playerName}` 
-      : 'Maintenance Block';
+      ? `Offline Booking: ${playerName.trim()}` 
+      : (blockReason && blockReason.trim() !== '' ? blockReason.trim() : 'Out of Order');
 
     await pool.query(
       `INSERT INTO pickle_appointment (full_name, phone_number, email, service_type, preferred_date, preferred_time, status)
@@ -7196,7 +7225,7 @@ app.get('/api/courts/:email', async (req, res) => {
   try {
     const { email } = req.params;
     const result = await pool.query(
-      'SELECT * FROM pickle_courts WHERE owner_email = $1 ORDER BY created_at DESC',
+      'SELECT * FROM pickle_courts WHERE LOWER(TRIM(owner_email)) = LOWER(TRIM($1)) ORDER BY created_at DESC',
       [email]
     );
     const mappedCourts = result.rows.map(c => ({
@@ -7868,7 +7897,7 @@ app.get('/api/owner-earnings/:email', async (req, res) => {
     // Fetch all bookings for courts owned by this owner (including offline blocks)
     const { startDate, endDate } = req.query;
     let query = `
-      SELECT a.id, a.full_name as player_name, a.proof_of_payment, a.agent_code, a.booking_type,
+      SELECT a.id, a.full_name as player_name, CASE WHEN a.proof_of_payment IS NOT NULL AND LENGTH(a.proof_of_payment) > 1000 THEN CASE WHEN a.proof_of_payment LIKE 'REF:%|%' THEN TRIM(SPLIT_PART(a.proof_of_payment, '|', 1)) ELSE NULL END ELSE a.proof_of_payment END as proof_of_payment, a.agent_code,
         a.preferred_date, 
         a.preferred_time, 
         a.total_amount, 
