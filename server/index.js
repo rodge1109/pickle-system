@@ -7319,6 +7319,48 @@ app.delete('/api/courts/:id', async (req, res) => {
   }
 });
 
+app.post('/api/courts/:id/toggle-active', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const isActive = req.body.active === true || req.body.isActive === true;
+    const result = await pool.query(
+      'UPDATE pickle_courts SET active = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
+      [isActive, id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Court not found' });
+    }
+    res.json({ success: true, active: isActive, court: result.rows[0] });
+  } catch (err) {
+    console.error('Error toggling court active status:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.post('/api/admin/courts/toggle-active', async (req, res) => {
+  try {
+    const { courtId, venueName, ownerEmail, isActive } = req.body;
+    const activeBool = isActive === true;
+    if (courtId) {
+      await pool.query('UPDATE pickle_courts SET active = $1, updated_at = NOW() WHERE id = $2', [activeBool, courtId]);
+    } else if (venueName && ownerEmail) {
+      await pool.query(
+        'UPDATE pickle_courts SET active = $1, updated_at = NOW() WHERE LOWER(TRIM(venue_name)) = LOWER(TRIM($2)) AND LOWER(TRIM(owner_email)) = LOWER(TRIM($3))',
+        [activeBool, venueName, ownerEmail]
+      );
+    } else if (ownerEmail) {
+      await pool.query(
+        'UPDATE pickle_courts SET active = $1, updated_at = NOW() WHERE LOWER(TRIM(owner_email)) = LOWER(TRIM($2))',
+        [activeBool, ownerEmail]
+      );
+    }
+    res.json({ success: true, isActive: activeBool });
+  } catch (err) {
+    console.error('Error toggling admin court active status:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 app.post('/api/courts/toggle-verified', async (req, res) => {
   try {
     const { courtId, venueName, ownerEmail, isVerified } = req.body;
