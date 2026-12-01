@@ -753,10 +753,8 @@ app.post('/api/appointments/hold-v2-secure', async (req, res) => {
          WHERE preferred_date::date = $1::date
          AND preferred_time = $2
          AND (
-           LOWER(service_type) = LOWER($3) 
-           OR $3 ILIKE '%' || service_type || '%' 
-           OR service_type ILIKE '%' || $3 || '%'
-           OR LOWER(REGEXP_REPLACE(service_type, '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($3, '[^a-zA-Z0-9]', '', 'g'))
+           LOWER(TRIM(service_type)) = LOWER(TRIM($3))
+        OR LOWER(REGEXP_REPLACE(service_type, '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($3, '[^a-zA-Z0-9]', '', 'g'))
          )
          AND status != 'cancelled'
          AND (status != 'held' OR created_at >= (NOW() AT TIME ZONE 'Asia/Manila') - INTERVAL '5 minutes')`,
@@ -909,10 +907,8 @@ app.post('/api/appointments', async (req, res) => {
        WHERE preferred_date::date = $1::date
        AND preferred_time = $2
        AND (
-         LOWER(service_type) = LOWER($3) 
-         OR $3 ILIKE '%' || service_type || '%' 
-         OR service_type ILIKE '%' || $3 || '%'
-         OR LOWER(REGEXP_REPLACE(service_type, '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($3, '[^a-zA-Z0-9]', '', 'g'))
+         LOWER(TRIM(service_type)) = LOWER(TRIM($3))
+        OR LOWER(REGEXP_REPLACE(service_type, '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($3, '[^a-zA-Z0-9]', '', 'g'))
        )
        AND status != 'cancelled'
        AND (status != 'held' OR created_at >= (NOW() AT TIME ZONE 'Asia/Manila') - INTERVAL '5 minutes')`;
@@ -1151,9 +1147,7 @@ app.get('/api/available-slots', async (req, res) => {
     if (serviceType && serviceType.trim().length > 0) {
       const cleanServiceType = serviceType.trim();
       queryStr += ` AND (
-        LOWER(service_type) = LOWER($2) 
-        OR $2 ILIKE '%' || service_type || '%' 
-        OR service_type ILIKE '%' || $2 || '%'
+        LOWER(TRIM(service_type)) = LOWER(TRIM($2))
         OR LOWER(REGEXP_REPLACE(service_type, '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($2, '[^a-zA-Z0-9]', '', 'g'))
       )`;
       queryParams.push(cleanServiceType);
@@ -1167,7 +1161,7 @@ app.get('/api/available-slots', async (req, res) => {
     if (serviceType && serviceType.trim().length > 0) {
       try {
         const courtRes = await pool.query(
-          `SELECT open_time, close_time FROM pickle_courts WHERE LOWER(name) = LOWER($1) OR $1 ILIKE '%' || name || '%' OR name ILIKE '%' || $1 || '%' OR LOWER(venue_name) = LOWER($1) LIMIT 1`,
+          `SELECT open_time, close_time FROM pickle_courts WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) OR LOWER(REGEXP_REPLACE(name, '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($1, '[^a-zA-Z0-9]', '', 'g')) OR LOWER(TRIM(venue_name)) = LOWER(TRIM($1)) ORDER BY (LOWER(TRIM(name)) = LOWER(TRIM($1))) DESC LIMIT 1`,
           [serviceType.trim()]
         );
         if (courtRes.rows.length > 0) {
