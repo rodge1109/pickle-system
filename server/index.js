@@ -2591,7 +2591,7 @@ app.get('/api/admin/all-bookings', async (req, res) => {
         COALESCE(c.owner_email, 'rodge1109@yahoo.com') as owner_email
       FROM pickle_appointment a
       LEFT JOIN pickle_courts c ON (LOWER(TRIM(a.service_type)) = LOWER(TRIM(c.name)) OR a.specialist_id = c.id)
-      WHERE a.status != 'cancelled' AND a.status != 'blocked'
+      WHERE a.status NOT IN ('cancelled', 'blocked', 'held') AND LOWER(TRIM(COALESCE(a.full_name, ''))) != 'temporary hold'
       ORDER BY a.id DESC;
     `);
     res.json({ success: true, bookings: result.rows });
@@ -7009,7 +7009,9 @@ app.get('/api/owner/bookings/:email', async (req, res) => {
               COALESCE(c.venue_name, c.name) as venue_name, c.name as court_name, c.owner_email as owner_email
        FROM pickle_appointment a
       JOIN pickle_courts c ON (LOWER(TRIM(a.service_type)) = LOWER(TRIM(c.name)) OR a.specialist_id = c.id)
-      WHERE LOWER(TRIM(c.owner_email)) = LOWER(TRIM($1)) 
+      WHERE LOWER(TRIM(c.owner_email)) = LOWER(TRIM($1))
+        AND a.status != 'held'
+        AND LOWER(TRIM(COALESCE(a.full_name, ''))) != 'temporary hold'
        ORDER BY a.preferred_date DESC, a.preferred_time DESC`,
       [email]
     );
@@ -7067,22 +7069,35 @@ app.post('/api/owner/appointments/cancel', async (req, res) => {
     const bId = bookingId || appointmentId;
     
     if (bId) {
-      const result = await pool.query(
-        `UPDATE pickle_appointment 
-         SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
-         WHERE id = $1 AND status != 'cancelled'
-         RETURNING service_type, preferred_date, preferred_time`,
+      // If it's a temporary hold, delete it completely so no ghost row remains
+      const delHeld = await pool.query(
+        `DELETE FROM pickle_appointment WHERE id = $1 AND status = 'held' RETURNING service_type, preferred_date, preferred_time`,
         [bId]
       );
-      if (result.rows.length > 0 && typeof notifyBookingAssistants === 'function') {
-        const row = result.rows[0];
-        notifyBookingAssistants(row.service_type, row.preferred_date, row.preferred_time);
+      if (delHeld.rows.length === 0) {
+        const result = await pool.query(
+          `UPDATE pickle_appointment 
+           SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1 AND status != 'cancelled'
+           RETURNING service_type, preferred_date, preferred_time`,
+          [bId]
+        );
+        if (result.rows.length > 0 && typeof notifyBookingAssistants === 'function') {
+          const row = result.rows[0];
+          notifyBookingAssistants(row.service_type, row.preferred_date, row.preferred_time);
+        }
       }
     } else if (courtName && date && time) {
+      // Delete any temporary hold on this slot
+      await pool.query(
+        `DELETE FROM pickle_appointment
+         WHERE LOWER(TRIM(service_type)) = LOWER(TRIM($1)) AND preferred_date::date = $2::date AND LOWER(TRIM(preferred_time)) = LOWER(TRIM($3)) AND status = 'held'`,
+        [courtName, date, time]
+      );
       await pool.query(
         `UPDATE pickle_appointment 
          SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
-         WHERE service_type = $1 AND preferred_date = $2 AND preferred_time = $3 AND status != 'cancelled' AND status != 'blocked'`,
+         WHERE LOWER(TRIM(service_type)) = LOWER(TRIM($1)) AND preferred_date::date = $2::date AND LOWER(TRIM(preferred_time)) = LOWER(TRIM($3)) AND status != 'cancelled' AND status != 'blocked'`,
         [courtName, date, time]
       );
       if (typeof notifyBookingAssistants === 'function') {
@@ -7948,6 +7963,8 @@ app.get('/api/owner-earnings/:email', async (req, res) => {
       JOIN pickle_courts c ON (LOWER(TRIM(a.service_type)) = LOWER(TRIM(c.name)) OR a.specialist_id = c.id)
       WHERE LOWER(TRIM(c.owner_email)) = LOWER(TRIM($1)) 
         AND a.status != 'cancelled'
+        AND a.status != 'held'
+        AND LOWER(TRIM(COALESCE(a.full_name, ''))) != 'temporary hold'
     `;
     
     const params = [ownerEmail];
